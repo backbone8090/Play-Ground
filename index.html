@@ -4,11 +4,14 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
   <meta name="theme-color" content="#F2F4F6">
+  <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
   <title>Play Ground</title>
   <link rel="manifest" href="./manifest.json">
+  <link rel="icon" type="image/png" sizes="192x192" href="./icon-192.png">
   <link rel="icon" type="image/svg+xml" href="./icon.svg">
+  <link rel="apple-touch-icon" href="./icon-192.png">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;700;800&display=swap" rel="stylesheet">
@@ -56,13 +59,19 @@
     .btn:disabled { opacity: 0.5; cursor: not-allowed; }
     .btn-outline { background: #FFFFFF; border: 1px solid var(--border); color: var(--text); }
 
-    .header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; padding-top: 4px; }
+    .header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; padding-top: 4px; gap: 8px; }
     .header-title { font-size: 23px; font-weight: 800; letter-spacing: -0.4px; }
     .header-sub { font-size: 12px; color: var(--muted); margin-top: 4px; }
+    .header-btns { display: flex; gap: 6px; align-items: center; flex-shrink: 0; }
     .refresh-btn {
       background: #FFFFFF; color: var(--text); border: 1px solid var(--border);
-      padding: 8px 14px; border-radius: 12px; font-size: 13px; font-weight: 600;
+      padding: 8px 12px; border-radius: 12px; font-size: 13px; font-weight: 600;
       cursor: pointer; box-shadow: 0 1px 3px rgba(0, 0, 0, 0.03);
+    }
+    .install-btn {
+      background: var(--blue-soft); color: var(--blue); border: 1px solid #BFDBFE;
+      padding: 8px 12px; border-radius: 12px; font-size: 13px; font-weight: 700;
+      cursor: pointer;
     }
 
     .summary-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 14px; }
@@ -208,7 +217,10 @@
         <div class="header-title">🎯 Play Ground</div>
         <div id="updatedAt" class="header-sub">업데이트 확인 중...</div>
       </div>
-      <button id="refreshBtn" class="refresh-btn" onclick="manualRefresh()">새로고침</button>
+      <div class="header-btns">
+        <button id="installBtn" class="install-btn" onclick="triggerInstall()">📲 설치</button>
+        <button id="refreshBtn" class="refresh-btn" onclick="manualRefresh()">새로고침</button>
+      </div>
     </div>
 
     <div class="summary-grid">
@@ -313,13 +325,13 @@
   <div id="toast" class="toast"></div>
 
   <script>
-    // ★ 본인 Google Apps Script 웹앱 배포 URL (/exec)
     const GAS_URL = 'https://script.google.com/macros/s/AKfycbyqg-rBCRzVWnH7_ahvHxBea3oG8f56YKLwREsTwr1_VCYIYvKVRCMVWFE8tX1hgLW-UA/exec';
 
     let STATE = null;
     let FILTER = 'ALL';
     let CURR_ITEM = null;
     let SHARES_EDITED = false;
+    let deferredPrompt = null;
 
     const TV_SYMBOLS = {
       URA: 'AMEX:URA', SMHX: 'NASDAQ:SMHX', ITA: 'BATS:ITA', CIBR: 'NASDAQ:CIBR',
@@ -327,8 +339,85 @@
       XRT: 'AMEX:XRT', OIH: 'AMEX:OIH'
     };
 
+    // 이미 앱(standalone)으로 실행 중이면 설치 버튼 숨김
+    if (window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true) {
+      document.getElementById('installBtn').style.display = 'none';
+    }
+
+    window.addEventListener('beforeinstallprompt', (e) => {
+      e.preventDefault();
+      deferredPrompt = e;
+      const btn = document.getElementById('installBtn');
+      btn.style.display = 'inline-block';
+      btn.innerText = '📲 앱 설치';
+    });
+
+    window.addEventListener('appinstalled', () => {
+      deferredPrompt = null;
+      document.getElementById('installBtn').style.display = 'none';
+      showToast('앱 설치가 완료되었습니다!');
+    });
+
     if ('serviceWorker' in navigator) {
-      navigator.serviceWorker.register('./sw.js').catch(() => {});
+      window.addEventListener('load', () => {
+        navigator.serviceWorker.register('./sw.js', { updateViaCache: 'none' }).catch(err => {
+          console.error('SW 등록 실패:', err);
+        });
+      });
+    }
+
+    async function triggerInstall() {
+      if (deferredPrompt) {
+        deferredPrompt.prompt();
+        const { outcome } = await deferredPrompt.userChoice;
+        if (outcome === 'accepted') deferredPrompt = null;
+        return;
+      }
+
+      // 설치 팝업이 안 떴을 때 원인 자가 진단
+      const logs = [];
+      try {
+        const mRes = await fetch('./manifest.json', { cache: 'no-store' });
+        if (!mRes.ok) {
+          logs.push('❌ manifest.json 파일 없음 (HTTP ' + mRes.status + ')');
+        } else {
+          try {
+            const mf = await mRes.json();
+            logs.push('✅ manifest.json 정상');
+            const pngs = (mf.icons || []).filter(ic => ic.type === 'image/png');
+            if (pngs.length === 0) {
+              logs.push('❌ manifest.json에 PNG 아이콘(192, 512)이 없음');
+            } else {
+              for (const ic of pngs) {
+                const iRes = await fetch(ic.src, { cache: 'no-store' });
+                logs.push(iRes.ok ? `✅ ${ic.src} 정상` : `❌ ${ic.src} 파일 없음 (HTTP ${iRes.status})`);
+              }
+            }
+          } catch {
+            logs.push('❌ manifest.json JSON 문법 오류 (쉼표 등 확인)');
+          }
+        }
+      } catch (e) {
+        logs.push('❌ manifest.json 확인 실패');
+      }
+
+      try {
+        const swRes = await fetch('./sw.js', { cache: 'no-store' });
+        logs.push(swRes.ok ? '✅ sw.js 파일 존재' : '❌ sw.js 파일 없음 (HTTP ' + swRes.status + ')');
+        if ('serviceWorker' in navigator) {
+          const reg = await navigator.serviceWorker.getRegistration();
+          logs.push(reg && reg.active ? '✅ Service Worker 활성화됨' : '⚠️ Service Worker 대기 중 (새로고침 1회 필요)');
+        }
+      } catch {
+        logs.push('❌ sw.js 확인 실패');
+      }
+
+      alert(
+        '현재 브라우저에서 자동 설치 팝업이 대기 중이 아닙니다.\n\n' +
+        '[PWA 진단 결과]\n' + logs.join('\n') +
+        '\n\n• 모두 ✅라면: 크롬 우측 상단 [⋮] 메뉴 → [홈 화면에 추가] 또는 [앱 설치]를 눌러보세요.\n' +
+        '• ❌ 항목이 있다면 해당 파일을 GitHub에 업로드/수정해 주세요.'
+      );
     }
 
     function showToast(msg) {
